@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Card Matching Game</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: radial-gradient(ellipse at center, #1a3a2a 0%, #0a1a10 100%);
+      overflow: hidden;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      color: #fff;
+    }
+
+    #canvas-container {
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+
+    #ui {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      padding: 16px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.6), transparent);
+      pointer-events: none;
+    }
+
+    #ui h1 {
+      font-size: 1.5rem;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #ffd700;
+      text-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
+    }
+
+    #stats {
+      display: flex;
+      gap: 24px;
+    }
+
+    .stat {
+      text-align: center;
+    }
+
+    .stat-label {
+      font-size: 0.65rem;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: #aaa;
+    }
+
+    .stat-value {
+      font-size: 1.4rem;
+      font-weight: bold;
+      color: #ffd700;
+    }
+
+    #message {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(0, 0, 0, 0.88);
+      border: 2px solid #ffd700;
+      border-radius: 16px;
+      padding: 32px 48px;
+      text-align: center;
+      display: none;
+      z-index: 10;
+    }
+
+    #message h2 {
+      font-size: 2rem;
+      color: #ffd700;
+      margin-bottom: 12px;
+    }
+
+    #message p {
+      font-size: 1rem;
+      color: #ccc;
+      margin-bottom: 20px;
+    }
+
+    #message button {
+      background: #ffd700;
+      color: #000;
+      border: none;
+      padding: 12px 28px;
+      font-size: 1rem;
+      font-weight: bold;
+      border-radius: 8px;
+      cursor: pointer;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      transition: background 0.2s;
+    }
+
+    #message button:hover {
+      background: #ffe44d;
+    }
+
+    #hint {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 0.8rem;
+      color: rgba(255,255,255,0.4);
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <div id="ui">
+    <h1>♠ Card Match ♥</h1>
+    <div id="stats">
+      <div class="stat">
+        <div class="stat-label">Moves</div>
+        <div class="stat-value" id="moves">0</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Pairs</div>
+        <div class="stat-value" id="pairs">0 / 8</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Time</div>
+        <div class="stat-value" id="timer">0s</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="message">
+    <h2 id="msg-title">🎉 You Win!</h2>
+    <p id="msg-body">Congratulations! You matched all cards.</p>
+    <button onclick="restartGame()">Play Again</button>
+  </div>
+
+  <div id="hint">Click a card to flip it</div>
+
+  <!-- Three.js via CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+  <script>
+    // ─── Configuration ────────────────────────────────────────────────────────
+    const COLS = 4;
+    const ROWS = 4;
+    const TOTAL_CARDS = COLS * ROWS;   // 16 cards = 8 pairs
+    const CARD_W = 1.4;
+    const CARD_H = 2.0;
+    const CARD_D = 0.05;
+    const GAP_X = 0.35;
+    const GAP_Y = 0.45;
+    const FLIP_SPEED = 4.0;            // radians per second
+    const HOVER_LIFT = 0.12;
+
+    // Suit + rank labels for card faces (8 unique pairs)
+    const CARD_LABELS = ['A♠','K♥','Q♦','J♣','10♠','9♥','8♦','7♣'];
+
+    // ─── State ────────────────────────────────────────────────────────────────
+    let moves = 0;
+    let pairsFound = 0;
+    let firstCard = null;
+    let secondCard = null;
+    let canFlip = true;
+    let startTime = null;
+    let timerInterval = null;
+    let cards = [];
+
+    // ─── Three.js Setup ───────────────────────────────────────────────────────
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = null;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0, 11);
+    camera.lookAt(0, 0, 0);
+
+    // Lights
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    dirLight.position.set(5, 8, 6);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    const pointLight = new THREE.PointLight(0x88ccff, 0.4, 20);
+    pointLight.position.set(-4, 4, 4);
+    scene.add(pointLight);
+
+    // Table surface
+    const tableGeo = new THREE.PlaneGeometry(20, 14);
+    const tableMat = new THREE.MeshStandardMaterial({
+      color: 0x145214,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const table = new THREE.Mesh(tableGeo, tableMat);
+    table.rotation.x = -Math.PI / 2;
+    table.position.y = -1.6;
+    table.receiveShadow = true;
+    scene.add(table);
+
+    // ─── Texture helpers ──────────────────────────────────────────────────────
+    function makeBackTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 368;
+      const ctx = canvas.getContext('2d');
+
+      // Card background
+      ctx.fillStyle = '#1a237e';
+      ctx.roundRect(0, 0, 256, 368, 18);
+      ctx.fill();
+
+      // Border
+      ctx.strokeStyle = '#ffd700';
+      ctx.lineWidth = 6;
+      ctx.roundRect(6, 6, 244, 356, 14);
+      ctx.stroke();
+
+      // Pattern
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      const step = 18;
+      for (let x = 0; x < 256; x += step) {
+        for (let y = 0; y < 368; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0); ctx.lineTo(0, y);
+          ctx.stroke();
+        }
+      }
+
+      // Center diamond icon
+      ctx.font = 'bold 64px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffd700';
+      ctx.fillText('✦', 128, 184);
+
+      return new THREE.CanvasTexture(canvas);
+    }
+
+    function makeFrontTexture(label, index) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 368;
+      const ctx = canvas.getContext('2d');
+
+      // Card colors by suit
+      const isRed = label.includes('♥') || label.includes('♦');
+      const suitColor = isRed ? '#c0392b' : '#1a1a2e';
+
+      // Card background
+      ctx.fillStyle = '#fafafa';
+      ctx.roundRect(0, 0, 256, 368, 18);
+      ctx.fill();
+
+      // Subtle gradient
+      const grad = ctx.createLinearGradient(0, 0, 256, 368);
+      grad.addColorStop(0, 'rgba(255,255,255,0.6)');
+      grad.addColorStop(1, 'rgba(230,230,230,0.3)');
+      ctx.fillStyle = grad;
+      ctx.roundRect(0, 0, 256, 368, 18);
+      ctx.fill();
+
+      // Border
+      ctx.strokeStyle = '#bbb';
+      ctx.lineWidth = 4;
+      ctx.roundRect(4, 4, 248, 360, 15);
+      ctx.stroke();
+
+      // Corner rank/suit
+      const parts = label.match(/([^♠♥♦♣]+)([♠♥♦♣])/);
+      const rank = parts ? parts[1] : label;
+      const suit = parts ? parts[2] : '';
+
+      ctx.fillStyle = suitColor;
+      ctx.font = 'bold 38px serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(rank, 14, 10);
+      ctx.font = '28px serif';
+      ctx.fillText(suit, 16, 50);
+
+      // Bottom corner (rotated)
+      ctx.save();
+      ctx.translate(256, 368);
+      ctx.rotate(Math.PI);
+      ctx.font = 'bold 38px serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(rank, 14, 10);
+      ctx.font = '28px serif';
+      ctx.fillText(suit, 16, 50);
+      ctx.restore();
+
+      // Center large suit
+      ctx.font = '110px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = suitColor;
+      ctx.fillText(suit || rank, 128, 184);
+
+      return new THREE.CanvasTexture(canvas);
+    }
+
+    // ─── Card creation ────────────────────────────────────────────────────────
+    const backTexture = makeBackTexture();
+
+    function createCard(pairId, position) {
+      const label = CARD_LABELS[pairId];
+
+      const geometry = new THREE.BoxGeometry(CARD_W, CARD_H, CARD_D, 1, 1, 1);
+
+      // Materials: right, left, top, bottom, front, back
+      const edgeMat = new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.5, metalness: 0.1 });
+      const frontMat = new THREE.MeshStandardMaterial({ map: makeFrontTexture(label, pairId), roughness: 0.4 });
+      const backMat  = new THREE.MeshStandardMaterial({ map: backTexture, roughness: 0.4 });
+
+      const materials = [edgeMat, edgeMat, edgeMat, edgeMat, backMat, frontMat];
+      const mesh = new THREE.Mesh(geometry, materials);
+
+      mesh.position.copy(position);
+      mesh.userData.baseY = position.y;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      const card = {
+        mesh,
+        pairId,
+        label,
+        isFlipped: false,
+        isMatched: false,
+        targetRotationY: 0,        // 0 = back face, Math.PI = front face
+        currentRotationY: 0,
+        isHovered: false,
+      };
+
+      scene.add(mesh);
+      return card;
+    }
+
+    // ─── Layout & shuffle ─────────────────────────────────────────────────────
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    function buildDeck() {
+      // Remove old cards
+      cards.forEach(c => scene.remove(c.mesh));
+      cards = [];
+
+      const pairs = shuffle([...CARD_LABELS, ...CARD_LABELS]);
+
+      const totalW = COLS * CARD_W + (COLS - 1) * GAP_X;
+      const totalH = ROWS * CARD_H + (ROWS - 1) * GAP_Y;
+      const startX = -totalW / 2 + CARD_W / 2;
+      const startY =  totalH / 2 - CARD_H / 2;
+
+      for (let row = 0; row < ROWS; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const idx = row * COLS + col;
+          const pairId = CARD_LABELS.indexOf(pairs[idx]);
+          const x = startX + col * (CARD_W + GAP_X);
+          const y = startY - row * (CARD_H + GAP_Y);
+          const pos = new THREE.Vector3(x, y, 0);
+          cards.push(createCard(pairId, pos));
+        }
+      }
+    }
+
+    // ─── Raycasting ───────────────────────────────────────────────────────────
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+
+    function getCardFromMesh(mesh) {
+      return cards.find(c => c.mesh === mesh);
+    }
+
+    function onPointerMove(e) {
+      mouse.x =  (e.clientX / window.innerWidth)  * 2 - 1;
+      mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+      raycaster.setFromCamera(mouse, camera);
+      const meshes = cards.map(c => c.mesh);
+      const hits = raycaster.intersectObjects(meshes);
+
+      cards.forEach(c => { c.isHovered = false; });
+      if (hits.length > 0) {
+        const card = getCardFromMesh(hits[0].object);
+        if (card && !card.isMatched) {
+          card.isHovered = true;
+          document.body.style.cursor = 'pointer';
+        } else {
+          document.body.style.cursor = 'default';
+        }
+      } else {
+        document.body.style.cursor = 'default';
+      }
+    }
+
+    function onPointerDown(e) {
+      if (!canFlip) return;
+
+      mouse.x =  (e.clientX / window.innerWidth)  * 2 - 1;
+      mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+      raycaster.setFromCamera(mouse, camera);
+      const meshes = cards.map(c => c.mesh);
+      const hits = raycaster.intersectObjects(meshes);
+
+      if (hits.length === 0) return;
+      const card = getCardFromMesh(hits[0].object);
+      if (!card || card.isFlipped || card.isMatched) return;
+
+      flipCard(card);
+    }
+
+    // ─── Game logic ───────────────────────────────────────────────────────────
+    function flipCard(card) {
+      if (!startTime) {
+        startTime = Date.now();
+        timerInterval = setInterval(updateTimer, 1000);
+      }
+
+      card.isFlipped = true;
+      card.targetRotationY = Math.PI;
+
+      if (!firstCard) {
+        firstCard = card;
+        return;
+      }
+
+      secondCard = card;
+      canFlip = false;
+      moves++;
+      document.getElementById('moves').textContent = moves;
+
+      setTimeout(checkMatch, 900);
+    }
+
+    function checkMatch() {
+      if (firstCard.pairId === secondCard.pairId) {
+        // Matched
+        firstCard.isMatched = true;
+        secondCard.isMatched = true;
+        highlightMatched(firstCard);
+        highlightMatched(secondCard);
+
+        pairsFound++;
+        document.getElementById('pairs').textContent = `${pairsFound} / 8`;
+
+        if (pairsFound === 8) {
+          setTimeout(showWin, 500);
+        }
+      } else {
+        // No match – flip back
+        firstCard.isFlipped = false;
+        firstCard.targetRotationY = 0;
+        secondCard.isFlipped = false;
+        secondCard.targetRotationY = 0;
+      }
+
+      firstCard = null;
+      secondCard = null;
+      canFlip = true;
+    }
+
+    function highlightMatched(card) {
+      card.mesh.material.forEach(m => {
+        m.emissive = new THREE.Color(0x004400);
+        m.emissiveIntensity = 0.5;
+      });
+    }
+
+    // ─── UI helpers ───────────────────────────────────────────────────────────
+    function updateTimer() {
+      if (!startTime) return;
+      const elapsed = Math.floor((Date.now() - startTime) / 1000);
+      document.getElementById('timer').textContent = elapsed + 's';
+    }
+
+    function showWin() {
+      clearInterval(timerInterval);
+      const elapsed = Math.floor((Date.now() - startTime) / 1000);
+      document.getElementById('msg-title').textContent = '🎉 You Win!';
+      document.getElementById('msg-body').textContent =
+        `Matched all 8 pairs in ${moves} moves and ${elapsed} seconds!`;
+      document.getElementById('message').style.display = 'block';
+    }
+
+    function restartGame() {
+      document.getElementById('message').style.display = 'none';
+      moves = 0;
+      pairsFound = 0;
+      firstCard = null;
+      secondCard = null;
+      canFlip = true;
+      startTime = null;
+      clearInterval(timerInterval);
+      document.getElementById('moves').textContent = '0';
+      document.getElementById('pairs').textContent = '0 / 8';
+      document.getElementById('timer').textContent = '0s';
+      buildDeck();
+    }
+
+    // ─── Animation loop ───────────────────────────────────────────────────────
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+
+      cards.forEach(card => {
+        // Smooth card flip (clamp step to avoid overshooting)
+        const diff = card.targetRotationY - card.currentRotationY;
+        if (Math.abs(diff) > 0.001) {
+          const step = Math.sign(diff) * Math.min(Math.abs(diff), Math.abs(diff) * FLIP_SPEED * dt);
+          card.currentRotationY += step;
+        } else {
+          card.currentRotationY = card.targetRotationY;
+        }
+        card.mesh.rotation.y = card.currentRotationY;
+
+        // Hover lift
+        const targetY = card.isHovered && !card.isMatched
+          ? card.mesh.userData.baseY + HOVER_LIFT
+          : card.mesh.userData.baseY;
+
+        card.mesh.position.y += (targetY - card.mesh.position.y) * Math.min(8 * dt, 1);
+
+        // Matched card glow pulse
+        if (card.isMatched) {
+          const pulse = 0.3 + 0.2 * Math.sin(Date.now() * 0.003);
+          card.mesh.material.forEach(m => {
+            if (m.emissiveIntensity !== undefined) m.emissiveIntensity = pulse;
+          });
+        }
+      });
+
+      renderer.render(scene, camera);
+    }
+
+    // ─── Resize ───────────────────────────────────────────────────────────────
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ─── Init ─────────────────────────────────────────────────────────────────
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerdown', onPointerDown);
+
+    buildDeck();
+    animate();
+  </script>
+</body>
+</html>
